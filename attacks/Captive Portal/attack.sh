@@ -935,6 +935,21 @@ captive_portal_sed_replacement() {
   printf '%s' "${escaped//$'\n'/'\n'}"
 }
 
+# Emit a shell fragment that yields the target ESSID at runtime without ever
+# placing the attacker-chosen ESSID bytes into the generated authenticator
+# script as source. The ESSID can contain bytes the scanner's control-character
+# filter misses (it runs under LC_ALL=C, so multibyte C1 controls such as
+# U+0085 survive); printf %q renders such a byte as an ANSI-C $'...' literal,
+# and once that literal sits inside the double quotes of the generated script
+# its $(...) becomes a live command substitution that runs as root when the
+# authenticator window is drawn (GHSA-j9qq-2phv-jr9w). Writing the raw bytes to
+# a file and reading them back as data keeps the ESSID out of the script source
+# entirely, independent of locale.
+captive_portal_ssid_fragment() {
+  printf '%s' "$FluxionTargetSSID" > "$FLUXIONWorkspacePath/target_ssid.txt"
+  printf '$(cat "%s/target_ssid.txt")' "$FLUXIONWorkspacePath"
+}
+
 # Create different settings required for the script
 captive_portal_set_attack() {
   local -r attackPath="$FLUXIONPath/attacks/Captive Portal"
@@ -1218,7 +1233,7 @@ while [ \$AuthenticatorState = \"running\" ]; do
         echo -n > \"$FLUXIONWorkspacePath/ip_hits\"
     fi
 
-" >>"$FLUXIONWorkspacePath/captive_portal_authenticator.sh"
+" >"$FLUXIONWorkspacePath/captive_portal_authenticator.sh"
 
   if [[ "$CaptivePortalAuthenticatorMode" = "hash"* ]]; then
     case "$CaptivePortalAuthenticatorMode" in
@@ -1255,7 +1270,7 @@ while [ \$AuthenticatorState = \"running\" ]; do
     fi" >> "$FLUXIONWorkspacePath/captive_portal_authenticator.sh"
   fi
 
-  local -r staticSSID=$(printf "%q" "$FluxionTargetSSID" | sed -r 's/\\\ / /g' | sed -r "s/\\\'/\'/g")
+  local -r staticSSID=$(captive_portal_ssid_fragment)
 
   # Show the rogue AP channel separately only when it differs from the target's.
   local -r rogueAPChannel="${CaptivePortalAccessPointChannel:-$FluxionTargetChannel}"

@@ -23,11 +23,13 @@ extract_function() {
 HELPERS=$(
   extract_function captive_portal_html_escape "$CP_ATTACK"
   extract_function captive_portal_sed_replacement "$CP_ATTACK"
+  extract_function captive_portal_ssid_fragment "$CP_ATTACK"
   extract_function fluxion_target_normalize_SSID "$REPO_DIR/fluxion.sh"
+  extract_function fluxion_target_scrub_display_field "$REPO_DIR/fluxion.sh"
 )
 eval "$HELPERS"
 
-for fn in captive_portal_html_escape captive_portal_sed_replacement fluxion_target_normalize_SSID; do
+for fn in captive_portal_html_escape captive_portal_sed_replacement captive_portal_ssid_fragment fluxion_target_normalize_SSID fluxion_target_scrub_display_field; do
   if ! declare -F "$fn" >/dev/null; then
     fail "Could not load $fn from the Fluxion sources"
     finish_tests
@@ -97,7 +99,7 @@ COWPATTY_LINE=$(grep -m1 'local -r verifiedCondition="cowpatty ' "$CP_ATTACK" | 
 if [ -z "$COWPATTY_LINE" ]; then
   fail "Could not locate the cowpatty verification command"
 else
-  for payload in "${PAYLOADS[@]}" $'tab\there' "  spaced  "; do
+  for payload in "${PAYLOADS[@]}" $'tab\there' "  spaced  " $'\xc2\x85$(touch '"$MARKER"')'; do
     rm -f "$MARKER"
     FluxionTargetSSID=$payload
     FLUXIONWorkspacePath="$TEST_RUNTIME_DIR"
@@ -149,7 +151,7 @@ else
   mkdir -p "$STUB_DIR"
   printf '#!/usr/bin/env bash\nprintf "%%s" "$3" > "%s/airbase_ssid"\n' "$TEST_RUNTIME_DIR" >"$STUB_DIR/airbase-ng"
   chmod +x "$STUB_DIR/airbase-ng"
-  for payload in "${PAYLOADS[@]}" "two  spaces"; do
+  for payload in "${PAYLOADS[@]}" "two  spaces" $'\xc2\x85$(touch '"$MARKER"')'; do
     APServiceSSID=$payload
     APServiceChannel=6
     APServiceMAC="AA:BB:CC:DD:EE:FF"
@@ -175,6 +177,163 @@ else
       "airbase-ng eval treats SSID $payload as data"
   done
 fi
+
+echo "Test 6: authenticator window SSID line (printf %q / ANSI-C quoting bypass)"
+# Regression for GHSA-j9qq-2phv-jr9w: a non-printing byte (U+0085) that the
+# scanner's LC_ALL=C filter misses made printf %q emit $'...', whose $(...) ran
+# as root once placed inside the double quotes of the generated authenticator
+# script. The SSID display line (sink A) is reproduced exactly as attack.sh
+# writes it; the staticSSID value is also checked directly, which covers the
+# post-auth result block (sink B) since both embed the same $staticSSID.
+SSID_SHOW=$(grep -m1 'SSID ...........: $CWht%s' "$CP_ATTACK")
+# Extract the REAL staticSSID assignment from attack.sh (do not hard-code the
+# helper call): this way a revert of that one line to a vulnerable construction
+# is caught even if the helper function still exists.
+STATIC_LINE=$(grep -m1 '^ *local -r staticSSID=' "$CP_ATTACK" | sed 's/^ *local -r //')
+if [ -z "$SSID_SHOW" ] || [ -z "$STATIC_LINE" ]; then
+  fail "Could not locate the authenticator SSID construction/display lines"
+else
+  FLUXIONWorkspacePath="$TEST_RUNTIME_DIR"
+  CWht=""; CClr=""
+  # The fix makes staticSSID a fixed runtime file read, independent of the SSID.
+  expectedSSID="\$(cat \"$TEST_RUNTIME_DIR/target_ssid.txt\")"
+  for payload in "${PAYLOADS[@]}" $'\xc2\x85$(touch '"$MARKER"')' $'\x9b$(touch '"$MARKER"')' "a'\$(touch $MARKER)'" "My Home WiFi"; do
+    rm -f "$MARKER"
+    FluxionTargetSSID=$payload
+    eval "$STATIC_LINE"          # build $staticSSID exactly as attack.sh does
+
+    # staticSSID must be the exact inert fragment, never attacker bytes; this
+    # guards every $staticSSID sink, including the post-auth result block (B).
+    if [ "$staticSSID" = "$expectedSSID" ]; then
+      pass "staticSSID is the exact inert file-read fragment for SSID $(printf %q "$payload")"
+    else
+      fail "staticSSID is not the expected inert fragment for $(printf %q "$payload"): $(printf %q "$staticSSID")"
+    fi
+
+    # Reproduce how attack.sh writes the SSID display line into the window
+    # script, then run it: no command may execute and the exact SSID must show.
+    window="$TEST_RUNTIME_DIR/window.sh"
+    eval "echo \"$SSID_SHOW\"" >"$window"
+    out=$(bash "$window" 2>/dev/null)
+    assert_not_executed "authenticator SSID line ran a command for SSID $(printf %q "$payload")" \
+      "authenticator SSID line treats SSID $(printf %q "$payload") as data"
+    shown=${out#*: }
+    if [ "$shown" = "$payload" ]; then
+      pass "authenticator window shows the exact SSID $(printf %q "$payload")"
+    else
+      fail "authenticator window altered SSID $(printf %q "$payload") -> $(printf %q "$shown")"
+    fi
+  done
+
+  # Positive control: the PRE-FIX construction MUST trip this harness, proving
+  # the assertions above can actually fail (guards against a tautological test).
+  rm -f "$MARKER"
+  FluxionTargetSSID=$'\xc2\x85$(touch '"$MARKER"')'
+  staticSSID=$(printf "%q" "$FluxionTargetSSID" | sed -r 's/\\\ / /g' | sed -r "s/\\\'/\'/g")
+  eval "echo \"$SSID_SHOW\"" >"$TEST_RUNTIME_DIR/window.sh"
+  bash "$TEST_RUNTIME_DIR/window.sh" >/dev/null 2>&1
+  if [ -e "$MARKER" ]; then
+    pass "positive control: the pre-fix construction executes the payload (harness is live)"
+    rm -f "$MARKER"
+  else
+    fail "positive control did not reproduce the injection; Test 6 may be tautological"
+  fi
+fi
+
+echo "Test 7: scan-derived display fields (vendor/encryption) are shell-safe"
+# Defense in depth for GHSA-j9qq-2phv-jr9w: vendor (OUI DB) and encryption
+# (airodump tokens) are embedded into generated double-quoted script source.
+# fluxion_target_scrub_display_field must drop bytes that could break out.
+for field in '$(touch '"$MARKER"')' '`touch '"$MARKER"')`' 'Cisco"$(touch '"$MARKER"')' $'ESC\x1b[2Jmid' 'WPA2'; do
+  scrubbed=$(fluxion_target_scrub_display_field "$field")
+  case "$scrubbed" in
+    *'$'* | *'`'* | *'"'* | *'\'* ) fail "scrub left a shell metachar in $(printf %q "$scrubbed")" ;;
+    *) pass "scrub removed shell metachars from $(printf %q "$field")" ;;
+  esac
+  # The scrub must also strip control bytes (e.g. the ESC in the test payloads),
+  # so a surviving C0/C1 control cannot drive a terminal from a display sink.
+  if printf '%s' "$scrubbed" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    fail "scrub left a control byte in $(printf %q "$scrubbed")"
+  else
+    pass "scrub removed control bytes from $(printf %q "$field")"
+  fi
+  # And embedding the scrubbed value in a double-quoted generated line is inert.
+  rm -f "$MARKER"
+  printf 'echo "V: %s"\n' "$scrubbed" > "$TEST_RUNTIME_DIR/vendor.sh"
+  bash "$TEST_RUNTIME_DIR/vendor.sh" >/dev/null 2>&1
+  assert_not_executed "scrubbed field executed for $(printf %q "$field")" \
+    "scrubbed field is inert in generated script for $(printf %q "$field")"
+done
+# A legitimate vendor name with spaces/commas/periods must survive unchanged.
+legit="Samsung Electronics Co.,Ltd"
+if [ "$(fluxion_target_scrub_display_field "$legit")" = "$legit" ]; then
+  pass "scrub preserves a legitimate vendor name verbatim"
+else
+  fail "scrub altered a legitimate vendor name: $(printf %q "$(fluxion_target_scrub_display_field "$legit")")"
+fi
+
+echo "Test 8: success banner renders the SSID as data, not terminal escapes"
+# Regression for the echo -e -> printf %s change in fluxion.sh: a printable SSID
+# containing a backslash escape must NOT be interpreted into real control bytes.
+BANNER_LINE=$(grep -m1 'Network  :.*%s.*_successSSID\|Network  :.*_successSSID' "$REPO_DIR/fluxion.sh" | sed 's/^ *//')
+if [ -z "$BANNER_LINE" ]; then
+  fail "Could not locate the success banner Network line"
+else
+  CGrn=""; CClr=""; CSWht=""   # strip colours so only payload bytes can add ESC
+  _successSSID='Home\e[2J\x07Net'
+  out=$(eval "$BANNER_LINE")
+  if printf '%s' "$out" | grep -q $'\x1b'; then
+    fail "success banner emitted a raw ESC byte from the SSID: $(printf %q "$out")"
+  else
+    pass "success banner treats SSID backslash sequences as literal text"
+  fi
+fi
+
+echo "Test 10: target summary (fluxion_target_show) renders fields as data"
+# Regression for the %b -> %s change in fluxion_target_show: an ESSID or vendor
+# containing a backslash escape must not be decoded into real terminal control
+# sequences. Run the risky source/extract in a subshell so it cannot disturb the
+# harness; only a payload-derived ESC[2J could appear in the output.
+tshow_result=$(
+  source "$REPO_DIR/lib/FormatUtils.sh" 2>/dev/null
+  eval "$(extract_function fluxion_target_show "$REPO_DIR/fluxion.sh")"
+  declare -F fluxion_target_show >/dev/null || { echo NOLOAD; exit 0; }
+  FluxionTargetChannel=6; FluxionTargetMAC="AA:BB:CC:DD:EE:FF"; FluxionTargetEncryption="WPA2"
+  FluxionTargetSSID='Evil\e[2JX'; FluxionTargetMaker='Vendor\e[2JY'
+  out=$(TERM=${TERM:-xterm} fluxion_target_show 2>/dev/null)
+  # Guard against a vacuous pass: the function must have actually rendered the
+  # payload (literally) before we can trust "no ESC" to mean anything.
+  printf '%s' "$out" | grep -qF 'Evil\e[2JX' || { echo NORENDER; exit 0; }
+  if printf '%s' "$out" | grep -q $'\x1b\[2J'; then echo LEAK; else echo SAFE; fi
+)
+case "$tshow_result" in
+  SAFE)    pass "fluxion_target_show renders ESSID/vendor backslash escapes as literal text" ;;
+  NOLOAD)  fail "Could not load fluxion_target_show for testing" ;;
+  NORENDER) fail "fluxion_target_show did not render the payload literally (test is inconclusive)" ;;
+  *)       fail "fluxion_target_show decoded a payload escape (result: ${tshow_result:-none})" ;;
+esac
+
+echo "Test 11: window titles (fluxion_window_sanitize_title) strip control bytes and keep the SSID literal"
+# Regression for the WindowUtils hardening: a jammer/scanner window title embeds
+# the attacker-chosen ESSID. The title must never execute, and terminal control
+# bytes (ESC/BEL etc.) must be stripped before it becomes a window title/name.
+wtitle_result=$(
+  eval "$(extract_function fluxion_window_sanitize_title "$REPO_DIR/lib/WindowUtils.sh")"
+  declare -F fluxion_window_sanitize_title >/dev/null || { echo NOLOAD; exit 0; }
+  rm -f "$MARKER"
+  payload=$'FLUXION AP Jammer Service [\x1b[2J\x07\xc2\x85$(touch '"$MARKER"$')FLXT]'
+  out=$(fluxion_window_sanitize_title "$payload")
+  [ -e "$MARKER" ] && { echo EXEC; exit 0; }
+  printf '%s' "$out" | grep -qF '$(touch' || { echo NORENDER; exit 0; }
+  if printf '%s' "$out" | grep -q $'[\x01-\x1f\x7f]'; then echo LEAK; else echo SAFE; fi
+)
+case "$wtitle_result" in
+  SAFE)     pass "fluxion_window_sanitize_title strips control bytes and keeps the SSID literal" ;;
+  NOLOAD)   fail "Could not load fluxion_window_sanitize_title for testing" ;;
+  EXEC)     fail "window title sanitizer executed an SSID payload" ;;
+  NORENDER) fail "window title sanitizer dropped the payload text (test inconclusive)" ;;
+  *)        fail "window title retained a control byte (result: ${wtitle_result:-none})" ;;
+esac
 
 finish_tests
 exit $?

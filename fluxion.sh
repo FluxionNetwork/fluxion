@@ -674,11 +674,11 @@ fluxion_handle_exit() {
     echo -e "  ${CSGrn}+-----------------------------------------------+${CClr}"
     echo -e "  ${CSGrn}|           ATTACK SUCCESSFUL                   |${CClr}"
     echo -e "  ${CSGrn}+-----------------------------------------------+${CClr}"
-    echo -e "  ${CGrn}  Network  :${CClr} ${CSWht}$_successSSID${CClr}"
-    echo -e "  ${CGrn}  BSSID    :${CClr} ${CSWht}$_successMAC${CClr}"
-    echo -e "  ${CYel}  Password :${CClr} ${CSYel}$_successPassword${CClr}"
+    printf "  ${CGrn}  Network  :${CClr} ${CSWht}%s${CClr}\n" "$_successSSID"
+    printf "  ${CGrn}  BSSID    :${CClr} ${CSWht}%s${CClr}\n" "$_successMAC"
+    printf "  ${CYel}  Password :${CClr} ${CSYel}%s${CClr}\n" "$_successPassword"
     if [ -n "$_logFile" ]; then
-      echo -e "  ${CGrn}  Log      :${CClr} ${CSWht}$_logFile${CClr}"
+      printf "  ${CGrn}  Log      :${CClr} ${CSWht}%s${CClr}\n" "$_logFile"
     fi
     echo -e "  ${CSGrn}+-----------------------------------------------+${CClr}"
     echo
@@ -2028,6 +2028,14 @@ fluxion_get_target() {
     )
   fi
 
+  # Vendor (OUI/macchanger DB) and encryption (airodump-ng privacy tokens) are
+  # not attacker free-text, but both are later embedded into generated, double-
+  # quoted authenticator-script source. Strip the few shell-dangerous bytes that
+  # never occur in a legitimate vendor name or privacy token, so neither can
+  # ever break out of that context (defense in depth; cf GHSA-j9qq-2phv-jr9w).
+  FluxionTargetMaker=$(fluxion_target_scrub_display_field "$FluxionTargetMaker")
+  FluxionTargetEncryption=$(fluxion_target_scrub_display_field "$FluxionTargetEncryption")
+
   FluxionTargetSSIDClean=$(fluxion_target_normalize_SSID)
 
   # We'll change a single hex digit from the target AP's MAC address.
@@ -2044,17 +2052,37 @@ fluxion_target_normalize_SSID() {
   printf '%s\n' "$FluxionTargetSSID" | LC_ALL=C sed -r 's/[^A-Za-z0-9_-]+/_/g'
 }
 
+# Remove bytes that could break out of a double-quoted shell context or inject
+# terminal escapes from a scan-derived display field (vendor, encryption). These
+# bytes never occur in a legitimate OUI vendor name or airodump privacy token,
+# so stripping them does not alter normal output.
+fluxion_target_scrub_display_field() {
+  # Force a UTF-8 locale so [[:cntrl:]] also matches multibyte C1 controls
+  # (e.g. U+0085), which a pure-C locale would treat as plain high bytes.
+  local value=$1 char LC_ALL=C.UTF-8
+  for char in '$' '`' '"' '\'; do
+    value=${value//"$char"/}
+  done
+  printf '%s' "${value//[[:cntrl:]]/}"
+}
+
 fluxion_target_show() {
   format_apply_autosize "%*s$CBlu%7s$CClr: %-32s%*s\n"
 
   local colorlessFormat="$FormatApplyAutosize"
-  local colorfullFormat=$(
-    echo "$colorlessFormat" | sed -r 's/%-32s/%-32b/g'
-  )
+
+  # Render the value colours to real control bytes once, from the trusted colour
+  # constants, so every scan-derived field (ESSID, encryption, vendor) can be
+  # printed with %s as literal data and can never interpret backslash escapes of
+  # its own into terminal control sequences (cf GHSA-j9qq-2phv-jr9w). Previously
+  # the BSSID row used a %b format, which decoded escapes in the vendor string.
+  local cYel cClr
+  cYel=$(printf '%b' "$CYel")
+  cClr=$(printf '%b' "$CClr")
 
   printf "$colorlessFormat" "" "ESSID" "\"${FluxionTargetSSID:-[N/A]}\" / ${FluxionTargetEncryption:-[N/A]}" ""
   printf "$colorlessFormat" "" "Channel" " ${FluxionTargetChannel:-[N/A]}" ""
-  printf "$colorfullFormat" "" "BSSID" " ${FluxionTargetMAC:-[N/A]} ($CYel${FluxionTargetMaker:-[N/A]}$CClr)" ""
+  printf "$colorlessFormat" "" "BSSID" " ${FluxionTargetMAC:-[N/A]} (${cYel}${FluxionTargetMaker:-[N/A]}${cClr})" ""
 
   echo
 }
@@ -2485,6 +2513,12 @@ fluxion_target_set() {
       _rogueHex=$(printf %02X $((0x${FluxionTargetMAC:13:1} + 1)))
       FluxionTargetRogueMAC="${FluxionTargetMAC::13}${_rogueHex:1:1}${FluxionTargetMAC:14:4}"
     fi
+
+    # fluxion_get_target also scrubs these display fields before use; an early
+    # return here bypasses it, so scrub again (idempotent) so vendor/encryption
+    # stay safe for display and generated scripts (cf GHSA-j9qq-2phv-jr9w).
+    FluxionTargetMaker=$(fluxion_target_scrub_display_field "$FluxionTargetMaker")
+    FluxionTargetEncryption=$(fluxion_target_scrub_display_field "$FluxionTargetEncryption")
 
     if [ "$FLUXIONAuto" ]; then
       return 0
@@ -3067,9 +3101,9 @@ fluxion_run_attack() {
         echo -e "  ${CSGrn}+-----------------------------------------------+${CClr}"
         echo -e "  ${CSGrn}|           ATTACK SUCCESSFUL                   |${CClr}"
         echo -e "  ${CSGrn}+-----------------------------------------------+${CClr}"
-        echo -e "  ${CGrn}  Network  :${CClr} ${CSWht}$FluxionTargetSSID${CClr}"
-        echo -e "  ${CGrn}  BSSID    :${CClr} ${CSWht}$FluxionTargetMAC${CClr}"
-        echo -e "  ${CYel}  Password :${CClr} ${CSYel}$_captivePwd${CClr}"
+        printf "  ${CGrn}  Network  :${CClr} ${CSWht}%s${CClr}\n" "$FluxionTargetSSID"
+        printf "  ${CGrn}  BSSID    :${CClr} ${CSWht}%s${CClr}\n" "$FluxionTargetMAC"
+        printf "  ${CYel}  Password :${CClr} ${CSYel}%s${CClr}\n" "$_captivePwd"
         echo -e "  ${CSGrn}+-----------------------------------------------+${CClr}"
         echo
         _ci=1

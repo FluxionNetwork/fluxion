@@ -47,9 +47,15 @@ fluxion_window_init() {
 #   pid_var=""  -> foreground/blocking (waits for command to finish)
 #   pid_var="X" -> background (stores xterm/tmux parent PID in variable X)
 #   In debug mode, windows remain open after command exits.
+# Strip control bytes (C0 range and DEL) from a window title so a crafted SSID
+# cannot inject terminal escape sequences into the window title or name.
+fluxion_window_sanitize_title() {
+	printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'
+}
+
 fluxion_window_open() {
 	local pidVar="$1"
-	local title="$2"
+	local title=$(fluxion_window_sanitize_title "$2")
 	local geometry="$3"
 	local bg="$4"
 	local fg="$5"
@@ -136,11 +142,11 @@ fluxion_window_open() {
 		if [ -z "$pidVar" ]; then
 			# Foreground/blocking
 			xterm $holdFlag -title "$title" $geometry \
-				-bg "$bg" -fg "$fg" -e "$command" 2>> $FLUXIONOutputDevice
+				-bg "$bg" -fg "$fg" -e bash -c "$command" 2>> $FLUXIONOutputDevice
 		else
 			# Background
 			xterm $holdFlag -title "$title" $geometry \
-				-bg "$bg" -fg "$fg" -e "$command" &
+				-bg "$bg" -fg "$fg" -e bash -c "$command" &
 			eval "$pidVar=$!"
 		fi
 	fi
