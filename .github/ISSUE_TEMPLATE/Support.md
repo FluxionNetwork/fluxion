@@ -5,9 +5,10 @@ about: Have a problem that you can't figure out?
 
 <!-- Fill in the relevant information below to help triage your issue. -->
 <!--
-Note: All issues will instant closed if the issue template is not complete. Please understand that it is easier for us if you fill out the template to help you faster.
+Note: Issues that don't follow the template may be closed. Filling it out
+completely helps us help you faster.
 
-!All text inside \<\!-- \--\> will be hidden from us so please remove the arrows in the statements below.
+All text inside <!-- --> is a hint for you and is hidden once posted.
 -->
 
 |    Q        |   A
@@ -23,4 +24,7 @@ Keep in mind that GitHub is primarily an issue tracker.
 <!-- Describe the issue you are facing here. -->
 
 #### Specs
-<!-- Run the diagnostic script -->
+<!-- Run the diagnostics script as root and paste the full output. -->
+```
+sudo bash scripts/diagnostics.sh [interface]
+```

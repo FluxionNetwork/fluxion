@@ -4,31 +4,50 @@ about: Something is broken?
 ---
 
 <!--
-Note: All issues will instant closed if the issue template is not complete. Please understand that it is easier for us if you fill out the template to help you faster.
+Note: Issues that don't follow the template may be closed. Filling it out
+completely helps us reproduce and fix the problem faster.
 
-!All text inside \<\!-- \--\> will be hidden from us so please remove the arrows in the statements below.
+All text inside <!-- --> is a hint for you and is hidden once posted.
 -->
 
 ### Bug Report
 
 #### Summary
-<!-- Provide a summary desciribing the problem you are experiencing. -->
+<!-- A clear, one-paragraph description of the problem. -->
 
-##### What is the current behaviour?
-<!--fluxion crashes-->
+#### Current behaviour
+<!-- What actually happens? If it hangs or crashes, say exactly where
+     (which attack, which menu step, and the last message shown). -->
 
 #### How to reproduce
+<!-- Step-by-step. Include the attack you chose (Handshake Snooper /
+     Captive Portal), and whether anything was selected when it failed. -->
+1.
+2.
+3.
 
-##### If the current behaviour is a bug, please provide the steps to reproduce it.
-<!-- A great way to do this is to provide screenshots and commands.* -->
+#### Expected behaviour
+<!-- What should have happened instead? -->
 
-##### What do you think the expected behaviour should be?
-<!--What do you think should happen?-->
+#### How you ran Fluxion
+- Mode: <!-- interactive menu / auto (-a) -->
+- Display: <!-- xterm (default) / tmux (-m) / headless -->
+- Command line: <!-- e.g. sudo ./fluxion.sh -d -->
 
-##### If this is a feature request, what is the motivation or use case for the added feature?
+#### Debug log (for hangs or crashes)
+<!-- Re-run with debug enabled and paste the last ~30 lines, including the
+     point where it stops. -->
+```
+sudo ./fluxion.sh -d
+```
 
-##### Specs
-*Paste the output of `./script/diagnostics.sh [interface]`*
+#### Specs
+<!-- Run the diagnostics script as root and paste the full output. It
+     collects your Fluxion version/commit, OS, adapter, driver, chipset,
+     monitor/AP-mode and injection support, and more. -->
+```
+sudo bash scripts/diagnostics.sh [interface]
+```
 
-#### Expected behavior
-<!-- What was the expected (correct) behavior? -->
+<!-- Privacy: if you paste any scan output, mask the BSSIDs/SSIDs of
+     networks that aren't yours. -->
