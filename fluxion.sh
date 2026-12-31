@@ -183,7 +183,7 @@ while [ "$1" != "" ] && [ "$1" != "--" ]; do
     -c|--channel) FluxionTargetChannel=$2; shift;;
     -l|--language) FluxionLanguage=$2; shift;;
     -a|--attack) FluxionAttack=$2; shift;;
-    -i|--install) FLUXIONSkipDependencies=0; shift;;
+    -i|--install) FLUXIONSkipDependencies=0;;
     --ratio) FLUXIONWindowRatio=$2; shift;;
     --auto) readonly FLUXIONAuto=1;;
     --scan-time) FLUXIONScanTime=$2; shift;;

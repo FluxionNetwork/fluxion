@@ -179,10 +179,22 @@ handshake_snooper_start_captor() {
     "Handshake Captor (CH $FluxionTargetChannel)" "$TOPLEFT" "#000000" "#FFFFFF" \
     "airodump-ng --ignore-negative-one -d $FluxionTargetMAC -w \"$FLUXIONWorkspacePath/capture/dump\" -c $FluxionTargetChannel -a $HandshakeSnooperJammerInterface"
 
+  # Wait for airodump-ng to come up as a child of the captor window, but bound
+  # the wait: if airodump exits immediately (bad channel, interface not in
+  # monitor mode / down, device busy) or the window failed to open, pgrep never
+  # returns a PID and this would otherwise spin forever with no feedback.
+  local captorWait=0
   while [ ! "$HandshakeSnooperCaptorPID" ]; do
     sleep 1 &
     wait $!
-    HandshakeSnooperCaptorPID=$(pgrep -P $parentPID)
+    HandshakeSnooperCaptorPID=$(pgrep -P "$parentPID" 2>/dev/null)
+    captorWait=$((captorWait + 1))
+    if [ $captorWait -ge 15 ]; then
+      echo "Error: capture process (airodump-ng) did not start within 15s; aborting captor." \
+        >> $FLUXIONOutputDevice
+      fluxion_window_close parentPID &> /dev/null
+      return 1
+    fi
   done
 }
 

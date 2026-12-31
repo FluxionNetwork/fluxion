@@ -1862,6 +1862,15 @@ captive_portal_start_jammer_service() {
     sleep 1
   fi
 
+  # Lock the jammer radio to the target channel. aireplay-ng does not set the
+  # channel itself, and on a dedicated jammer interface nothing else holds it
+  # there, so without this the deauth frames are transmitted on the wrong
+  # channel and clients are never disconnected. (mdk4 is told the channel via
+  # its own -c flag below, but setting it here is harmless and covers both.)
+  if [ "$FluxionTargetChannel" ]; then
+    iw dev "$CaptivePortalJammerInterface" set channel "$FluxionTargetChannel" &>> $FLUXIONOutputDevice
+  fi
+
   local targetClients=""
   local targetMode="all"
   case "$CaptivePortalTargetClients" in
