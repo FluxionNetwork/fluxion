@@ -20,13 +20,33 @@ warn() { echo -e "${YELLOW}$1${RESET}"; }
 err() { echo -e "${RED}$1${RESET}"; }
 cmd_version() {
 	local cmd="$1"
-	if command -v "$cmd" &>/dev/null; then
-		local ver
-		ver=$("$cmd" --version 2>&1 | head -1) || ver=$("$cmd" -v 2>&1 | head -1) || ver="(installed)"
-		item "$cmd" "$ver"
-	else
+	if ! command -v "$cmd" &>/dev/null; then
 		item "$cmd" "$(err 'NOT FOUND')"
+		return
 	fi
+	# The aircrack-ng suite and several other tools exit non-zero and/or lack a
+	# --version flag, so keying off the exit code (the old behaviour) reported
+	# them all as "(installed)" and hid their version. Instead, try a few common
+	# version flags, ignore the exit code, skip option-parsing error lines, and
+	# take the first line that carries a dotted version number. The aircrack-ng
+	# version matters for triage because the scanner CSV format varies between
+	# releases.
+	local flag out line ver=""
+	for flag in --version -V -v --help; do
+		out=$("$cmd" "$flag" 2>&1)
+		while IFS= read -r line; do
+			case "$line" in
+				*nrecognized*|*nvalid\ option*|*llegal\ option*|*nknown\ option*) continue;;
+			esac
+			if [[ "$line" =~ [0-9]+\.[0-9] ]]; then
+				# Trim leading/trailing whitespace.
+				ver="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+				break
+			fi
+		done <<< "$out"
+		[ -n "$ver" ] && break
+	done
+	item "$cmd" "${ver:-(installed)}"
 }
 
 # Resolve fluxion root directory.
@@ -66,6 +86,21 @@ item "OS" "$(. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" || uname -o)"
 item "Arch" "$(uname -m)"
 item "Hostname" "$(hostname)"
 item "Uptime" "$(uptime -p 2>/dev/null || uptime | sed 's/.*up/up/')"
+item "Bash" "${BASH_VERSION:-unknown}"
+# Init system (pid 1). Fluxion calls systemctl, so on non-systemd distros
+# (OpenRC, runit, SysVinit) some service steps fail with "systemctl not found".
+init_comm=$(ps -p 1 -o comm= 2>/dev/null || cat /proc/1/comm 2>/dev/null)
+item "Init system" "${init_comm:-unknown}"
+# Virtualization: USB Wi-Fi adapters are frequently flaky or absent under a VM
+# (passthrough problems), which explains many "adapter not working" reports.
+if command -v systemd-detect-virt &>/dev/null; then
+	virt=$(systemd-detect-virt 2>/dev/null)
+	[ "$virt" = "none" ] && item "Virtualization" "none (bare metal)" || item "Virtualization" "$(warn "$virt")"
+else
+	item "Virtualization" "unknown (systemd-detect-virt not found)"
+fi
+# Locale affects decoding of non-ASCII / escaped SSIDs during scan parsing.
+item "Locale" "LANG=${LANG:-unset} LC_ALL=${LC_ALL:-unset} charmap=$(locale charmap 2>/dev/null || echo unknown)"
 item "Running as" "$(id -un) (UID $(id -u))"
 if [ "$(id -u)" -ne 0 ]; then
 	echo "  $(warn 'WARNING: Not running as root. Some checks will be incomplete.')"
@@ -128,6 +163,9 @@ fi
 if [ ${#ifaces[@]} -eq 0 ]; then
 	echo "  $(err 'No wireless interfaces found!')"
 else
+	# Several attacks (evil twin + tracker/jammer) want two or three radios;
+	# surfacing the count makes single-adapter setups obvious at a glance.
+	item "Detected" "${#ifaces[@]} wireless interface(s)"
 	for iface in "${ifaces[@]}"; do
 		echo -e "\n  ${BOLD}[$iface]${RESET}"
 		# Basic info from iw
@@ -227,7 +265,11 @@ fi
 
 # ── Interfering Processes ────────────────────────────────────────────────────
 section "Interfering Processes"
-for proc in NetworkManager wpa_supplicant dhclient avahi-daemon; do
+# iwd / connman / systemd-networkd can reassert control of an interface (e.g.
+# rename it back) and fight Fluxion's allocation; systemd-resolved holds port
+# 53, which the Captive Portal's DNS needs.
+for proc in NetworkManager wpa_supplicant dhclient iwd connman \
+	systemd-networkd systemd-resolved avahi-daemon; do
 	pid=$(pgrep -x "$proc" 2>/dev/null | head -1)
 	if [ -n "$pid" ]; then
 		item "$proc" "$(warn "running (PID $pid)")"
@@ -235,6 +277,29 @@ for proc in NetworkManager wpa_supplicant dhclient avahi-daemon; do
 		item "$proc" "$(ok 'not running')"
 	fi
 done
+
+# ── Networking ───────────────────────────────────────────────────────────────
+section "Networking"
+# IPv4 forwarding must be on for the Captive Portal's internet-check / NAT path;
+# a stuck "no internet" or no-IP client often traces back to this being 0.
+ipfwd=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)
+case "$ipfwd" in
+	1) item "IPv4 forwarding" "$(ok 'enabled (1)')";;
+	0) item "IPv4 forwarding" "$(warn 'disabled (0)')";;
+	*) item "IPv4 forwarding" "unknown";;
+esac
+# Port 53 (DNS). A resolver already bound here collides with the Captive
+# Portal's DNS and can make the portal never resolve for clients.
+if command -v ss &>/dev/null; then
+	port53=$(ss -Htuln 'sport = :53' 2>/dev/null | awk '{print $1"/"$5}' | paste -sd' ' -)
+	if [ -n "$port53" ]; then
+		item "Port 53 (DNS)" "$(warn "IN USE: $port53")"
+	else
+		item "Port 53 (DNS)" "$(ok 'available')"
+	fi
+else
+	item "Port 53 (DNS)" "ss not available"
+fi
 
 # ── Regulatory Domain ───────────────────────────────────────────────────────
 section "Regulatory Domain"
