@@ -101,6 +101,31 @@ for essid in 'a\nssid=evil' 'a\x1b]0;title\x07' 'a\rb' 'a\tb' 'a\x7fb'; do
   fi
 done
 
+echo "Test 5: a cloaked AP whose declared ESSID length exceeds its bytes must not hang (issue #1259)"
+# A hidden/cloaked access point can advertise an ID-length (CSV field 13) that
+# is larger than the bytes actually present in the ESSID field. The decoder
+# must terminate rather than spin forever; before the fix this hung Fluxion at
+# "Synthesizing scan results". Each decode runs under a watchdog so a
+# regression fails the test instead of hanging the whole suite.
+cloaked_lines=(
+  'AA:BB:CC:DD:EE:FF,2026-01-01 00:00:00,2026-01-01 00:00:01,6,130,WPA2,CCMP,PSK,-50,10,0,0.0.0.0,6,,'
+  "$(printf 'AA:BB:CC:DD:EE:FF,2026-01-01 00:00:00,2026-01-01 00:00:01,6,130,WPA2,CCMP,PSK,-50,10,0,0.0.0.0,6,\r,')"
+)
+for cloaked in "${cloaked_lines[@]}"; do
+  ( decode_essid "$cloaked" >/dev/null 2>&1 ) &
+  decode_pid=$!
+  ( sleep 10; kill -KILL "$decode_pid" 2>/dev/null ) &
+  watchdog_pid=$!
+  if wait "$decode_pid" 2>/dev/null; then
+    kill "$watchdog_pid" 2>/dev/null
+    pass "cloaked AP ESSID decode terminates without hanging"
+  else
+    kill "$watchdog_pid" 2>/dev/null
+    fail "cloaked AP ESSID decode hung and had to be killed"
+  fi
+  wait "$watchdog_pid" 2>/dev/null
+done
+
 finish_tests
 exit $?
 

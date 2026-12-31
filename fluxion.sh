@@ -1860,8 +1860,17 @@ fluxion_get_target() {
       # bytes so the following CSV key field is never consumed. A printable ESSID, including a literal "\\x41", took the
       # branch above because its field separator occurs at essidLength.
       local escapedOffset=0 decodedLength=0 escapedByte=""
+      local essidRemainderLength=${#essidRemainder}
       sanitizedESSID=""
-      while [ "$decodedLength" -lt "$essidLength" ]; do
+      # Stop once the declared byte count is decoded OR the available bytes run
+      # out. A cloaked/hidden AP can advertise an ID-length (CSV field 13) that
+      # is larger than the bytes actually present in the ESSID field; without
+      # the second bound the loop reads past the end, where every slice is
+      # empty, decodedLength never advances, and it spins forever (issue #1259).
+      # escapedOffset strictly increases each iteration, so this guarantees
+      # termination without changing the result for a well-formed ESSID.
+      while [ "$decodedLength" -lt "$essidLength" ] &&
+        [ "$escapedOffset" -lt "$essidRemainderLength" ]; do
         if [ "${essidRemainder:escapedOffset:1}" = $'\\' ]; then
           case "${essidRemainder:escapedOffset + 1:1}" in
             n) escapedByte=$'\n'; ((escapedOffset += 2));;
