@@ -2153,7 +2153,7 @@ start_attack() {
   echo -e "$FLUXIONVLine $CaptivePortalStartingAuthenticatorServiceNotice"
   fluxion_window_open CaptivePortalAuthenticatorServiceXtermPID \
     "FLUXION AP Authenticator" "$TOPRIGHT" "black" "#CCCCCC" \
-    "$FLUXIONWorkspacePath/captive_portal_authenticator.sh"
+    "\"$FLUXIONWorkspacePath/captive_portal_authenticator.sh\""
   echo "Auth Service: $CaptivePortalAuthenticatorServiceXtermPID" \
     >> $FLUXIONOutputDevice
 }
