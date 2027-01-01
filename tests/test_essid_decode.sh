@@ -27,8 +27,11 @@ MARKER="$TEST_RUNTIME_DIR/essid_injection_marker"
 
 decode_essid() {
   local candidateAPInfo=$1
-  # fluxion_get_target() normalizes spaces after CSV delimiters before this
-  # snippet runs; do the same so the extracted code has its real input.
+  # fluxion_get_target() keeps the raw line (rawAPInfo) and normalizes spaces
+  # after CSV delimiters into candidateAPInfo before this snippet runs; the
+  # snippet decodes the ESSID from rawAPInfo. Mirror both so the extracted
+  # code sees its real inputs.
+  local rawAPInfo=$candidateAPInfo
   candidateAPInfo=$(printf '%s' "$candidateAPInfo" | sed -r 's/,\s*/,/g')
   local i=0
   local sanitizedESSID
