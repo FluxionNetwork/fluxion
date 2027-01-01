@@ -40,7 +40,7 @@ io_dynamic_output() {
 
 io_input_enumerated_choice() {
   local __io_input_enumerated_choice__choices=("${!1}")
-  local __io_input_enumerated_choice__indexes=($(seq ${#__io_input_numeric_choice__choices[@]}))
+  local __io_input_enumerated_choice__indexes=($(seq ${#__io_input_enumerated_choice__choices[@]}))
   io_input_choice __io_input_enumerated_choice__indexes[@]
   IOInputEnumeratedChoice=${__io_input_enumerated_choice__choices[$IOInputChoice]}
 }

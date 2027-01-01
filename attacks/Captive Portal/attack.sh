@@ -1647,8 +1647,10 @@ captive_portal_start_interface() {
   fi
 
   echo -e "$FLUXIONVLine $CaptivePortalStaringAPRoutesNotice"
-  captive_portal_set_routes &
-  sleep 3
+  # Run route/IP/iptables setup synchronously. Starting DHCP/DNS/web before the
+  # gateway address and NAT rules are actually in place is a race that can leave
+  # clients with no IP and the portal never loading.
+  captive_portal_set_routes
 
   fuser -n tcp -k 53 67 80 443 &>> $FLUXIONOutputDevice
   fuser -n udp -k 53 67 80 443 &>> $FLUXIONOutputDevice
@@ -1920,8 +1922,10 @@ captive_portal_resume_interface() {
   if [ "$CaptivePortalAPService" ]; then
     ap_service_start || return 1
   fi
-  captive_portal_set_routes &
-  sleep 3
+  # Run route/IP/iptables setup synchronously. Starting DHCP/DNS/web before the
+  # gateway address and NAT rules are actually in place is a race that can leave
+  # clients with no IP and the portal never loading.
+  captive_portal_set_routes
 }
 
 pause_attack() {
@@ -2123,6 +2127,24 @@ start_attack() {
     "tail -f \"$FLUXIONWorkspacePath/lighttpd.log\""
   echo "Web Service: $CaptivePortalWebServiceXtermPID" \
     >> $FLUXIONOutputDevice
+
+  # The services above are launched detached; verify the ones that must stay
+  # alive for the portal to work actually came up. Without this a failed bind
+  # (port 80 already in use, missing php-cgi, a bad kea config or an AppArmor
+  # denial) is silent and surfaces only as "clients get no IP / portal never
+  # appears".
+  sleep 2
+  local captivePortalServiceFailure=""
+  if [ "$CaptivePortalWebServicePID" ] && \
+    ! kill -0 "$CaptivePortalWebServicePID" 2>/dev/null; then
+    captivePortalServiceFailure="web server (lighttpd)"
+  elif [ "$CaptivePortalDHCPServiceXtermPID" ] && \
+    ! kill -0 "$CaptivePortalDHCPServiceXtermPID" 2>/dev/null; then
+    captivePortalServiceFailure="DHCP server (kea-dhcp4)"
+  fi
+  if [ "$captivePortalServiceFailure" ]; then
+    echo -e "$FLUXIONVLine ${CRed}Warning: the $captivePortalServiceFailure exited immediately; the captive portal will not work. Check \"$FLUXIONWorkspacePath\" (lighttpd.log / clients.txt) - common causes: port already in use, missing php-cgi, or a kea config/AppArmor denial.${CClr}"
+  fi
 
   captive_portal_start_jammer_service
   echo "Jammer Service: $CaptivePortalJammerServiceXtermPID" \

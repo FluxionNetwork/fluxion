@@ -30,8 +30,19 @@ function sandbox_remove_workfile() {
   #	return 3;
   #fi
 
-  # Remove the target file (do NOT force it).
-  eval "rm -r $1 &> $SandboxOutputDevice"
+  # Remove the target file (do NOT force it). Expand any trailing glob without
+  # eval and without word-splitting on spaces, so an env-overridden workspace
+  # path containing a space is handled safely (eval would split it and delete
+  # the wrong paths).
+  local __sandbox_restore_nullglob
+  __sandbox_restore_nullglob=$(shopt -p nullglob)
+  shopt -s nullglob
+  local IFS=$'\n'
+  local __sandbox_target
+  for __sandbox_target in $1; do
+    rm -r "$__sandbox_target" &>> "$SandboxOutputDevice"
+  done
+  eval "$__sandbox_restore_nullglob"
 }
 
 # FLUXSCRIPT END

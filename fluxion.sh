@@ -591,13 +591,17 @@ fluxion_kill_lineage() {
   # Check if the match isn't a number, but a regular expression.
   # The following might
   if ! [[ "$match" =~ ^[0-9]+$ ]]; then
-    match=$(pgrep -f $match 2>> $FLUXIONOutputDevice)
+    match=$(pgrep -f "$match" 2>> $FLUXIONOutputDevice)
   fi
 
   # Check if we've got something to kill, abort otherwise.
   if [ -z "$match" ]; then return -2; fi
 
-  kill $options $(pgrep -P $match 2>> $FLUXIONOutputDevice) \
+  # $match may hold several newline-separated PIDs; join them into a comma list
+  # so pgrep -P gets a valid parent-PID list instead of being word-split into
+  # a ppid plus a bogus pattern.
+  local matchParents=$(echo "$match" | paste -sd, -)
+  kill $options $(pgrep -P "$matchParents" 2>> $FLUXIONOutputDevice) \
     &>> $FLUXIONOutputDevice
   kill $options $match &>> $FLUXIONOutputDevice
 }
@@ -1218,8 +1222,15 @@ fluxion_allocate_interface() { # Reserve interfaces
       echo -e "$FLUXIONVLine "$(
         io_dynamic_output $FLUXIONUnloadingWIDriverNotice
       )
+      local driverUnloadWait=0
       while interface_physical "$identifier"; do
         sleep 1
+        driverUnloadWait=$((driverUnloadWait + 1))
+        if [ $driverUnloadWait -ge 15 ]; then
+          echo -e "$FLUXIONVLine$CRed Driver \"$driver\" could not be unloaded (interface still present after 15s).$CClr"
+          sleep 3
+          return 3
+        fi
       done
     fi
 
@@ -1259,8 +1270,15 @@ fluxion_allocate_interface() { # Reserve interfaces
       echo -e "$FLUXIONVLine "$(
         io_dynamic_output $FLUXIONLoadingWIDriverNotice
       )
+      local driverReloadWait=0
       while ! interface_physical "$identifier"; do
         sleep 1
+        driverReloadWait=$((driverReloadWait + 1))
+        if [ $driverReloadWait -ge 15 ]; then
+          echo -e "$FLUXIONVLine$CRed Driver \"$driver\" reloaded but the interface did not reappear after 15s.$CClr"
+          sleep 3
+          return 3
+        fi
       done
     fi
 
@@ -1597,7 +1615,7 @@ fluxion_target_get_candidates() {
     "$FLUXIONWorkspacePath/dump-01.csv"
   )
   readarray FluxionTargetCandidatesClients < <(
-    awk -F, "NF==7 && length(\$1)==17 && \$1~/$matchMAC/ {print \$0}" \
+    awk -F, "NF>=7 && length(\$1)==17 && \$1~/$matchMAC/ {print \$0}" \
     "$FLUXIONWorkspacePath/dump-01.csv"
   )
 
@@ -1627,12 +1645,16 @@ fluxion_get_target() {
     if [ "$FLUXIONBand" ]; then
       local band="$FLUXIONBand"
     elif [ "$FluxionTargetChannel" ]; then
-      local band=""
-      local firstChannel=$(echo "$FluxionTargetChannel" | grep -oE '[0-9]+' | head -1)
-      if [ -n "$firstChannel" ] && [ "$firstChannel" -le 14 ]; then
-        band="bg"
-      else
-        band="a"
+      # Derive the band from EVERY channel in the list, not just the first,
+      # so a mixed-band request like "1,36" scans both 2.4GHz and 5GHz instead
+      # of silently dropping the 5GHz channels.
+      local band="" __ch __has24="" __has5=""
+      for __ch in $(echo "$FluxionTargetChannel" | grep -oE '[0-9]+'); do
+        if [ "$__ch" -le 14 ]; then __has24=1; else __has5=1; fi
+      done
+      if [ "$__has24" ] && [ "$__has5" ]; then band="abg"
+      elif [ "$__has5" ]; then band="a"
+      elif [ "$__has24" ]; then band="bg"
       fi
     else
       local band="bg"
@@ -1697,16 +1719,16 @@ fluxion_get_target() {
 
         echo
 
-        # Determine band based on channel number
-        # Channels 1-14 are 2.4GHz (band bg), 36+ are 5GHz (band a)
-        local band=""
-        local firstChannel=$(echo "$channels" | grep -oE '[0-9]+' | head -1)
-        if [ -n "$firstChannel" ]; then
-          if [ "$firstChannel" -le 14 ]; then
-            band="bg"
-          else
-            band="a"
-          fi
+        # Determine band from EVERY channel in the list (2.4GHz<=14 => bg,
+        # 5GHz>14 => a, both => abg) so mixed-band lists like "1,36" are not
+        # reduced to a single band that hides the other channels.
+        local band="" __ch __has24="" __has5=""
+        for __ch in $(echo "$channels" | grep -oE '[0-9]+'); do
+          if [ "$__ch" -le 14 ]; then __has24=1; else __has5=1; fi
+        done
+        if [ "$__has24" ] && [ "$__has5" ]; then band="abg"
+        elif [ "$__has5" ]; then band="a"
+        elif [ "$__has24" ]; then band="bg"
         fi
 
         fluxion_target_get_candidates $interface $channels "$band";;
@@ -1734,6 +1756,7 @@ fluxion_get_target() {
   local candidatesSecurity=()
   local candidatesSignal=()
   local candidatesPower=()
+  local candidatesQuality=()
   local candidatesESSID=()
   local candidatesColor=()
   local candidatesVendor=()
@@ -1782,6 +1805,11 @@ fluxion_get_target() {
   # Maybe try using array appending & [-1] for last elements.
   local filteredCount=0
   for candidateAPInfo in "${FluxionTargetCandidates[@]}"; do
+    # Keep the raw line: the space-squeeze below is required for the fixed
+    # numeric fields, but it also strips spaces that belong INSIDE the ESSID
+    # (field 14+) - corrupting names like "coffee, shop" and desyncing the
+    # field-13 byte length. The ESSID is decoded from rawAPInfo further down.
+    local rawAPInfo=$candidateAPInfo
     # Strip candidate info from any extraneous spaces after commas.
     candidateAPInfo=$(echo "$candidateAPInfo" | sed -r "s/,\s*/,/g")
 
@@ -1847,11 +1875,16 @@ fluxion_get_target() {
     # escaped non-printable byte (whose CSV spelling is longer than its
     # declared length).
     local essidLength=$(echo "$candidateAPInfo" | cut -d , -f 13)
-    local essidRemainder=$candidateAPInfo
+    # Take the ESSID remainder from the RAW line so embedded commas/spaces are
+    # preserved and stay aligned with the field-13 byte length.
+    local essidRemainder=$rawAPInfo
     local essidField=0
     for ((essidField = 1; essidField <= 13; essidField++)); do
       essidRemainder=${essidRemainder#*,}
     done
+    # Drop only airodump's single padding space after the 13th comma; leading
+    # or internal spaces beyond that belong to the ESSID itself.
+    essidRemainder=${essidRemainder# }
     local LC_ALL=C
     local sanitizedESSID=${essidRemainder:0:essidLength}
     if [ "${essidRemainder:essidLength:1}" != ',' ]; then
@@ -2810,8 +2843,16 @@ fluxion_hash_get_path() {
       echo "Hash path: \"$FluxionHashPath\"" >> $FLUXIONOutputDevice
     fi
 
-    if fluxion_hash_verify "$FluxionHashPath" "$2" "$3"; then
-      break;
+    # fluxion_hash_verify returns 0 on a valid hash, 255 when the user picked
+    # the Back option, and other non-zero values for an invalid hash. Only a
+    # bare `then break` was here, so Back (255) fell through and re-prompted,
+    # trapping the user in the hash menu. Distinguish the three outcomes.
+    fluxion_hash_verify "$FluxionHashPath" "$2" "$3"
+    local hash_verify_result=$?
+    if [ $hash_verify_result -eq 0 ]; then
+      break
+    elif [ $hash_verify_result -eq 255 ]; then
+      return -1
     fi
   done
 
@@ -3298,7 +3339,7 @@ fluxion_scan_only() {
   )
   local clients
   readarray -t clients < <(
-    awk -F, "NF==7 && length(\$1)==17 && \$1~/$matchMAC/ {print \$0}" \
+    awk -F, "NF>=7 && length(\$1)==17 && \$1~/$matchMAC/ {print \$0}" \
     "$FLUXIONWorkspacePath/dump-01.csv"
   )
 
