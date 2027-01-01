@@ -1058,16 +1058,21 @@ fluxion_set_language() {
     fi
   fi
 
-  # Check if all language files are present for the selected language.
-  find -type d -name language | while read language_dir; do
+  # Check if all language files are present for the selected language. Use a
+  # process substitution (not a pipe) so the loop runs in THIS shell and a
+  # missing-file flag is visible afterwards, instead of relying on the exit
+  # status of a subshell'd `while`.
+  local languageFileMissing=""
+  while read language_dir; do
     if [ ! -e "$language_dir/${FluxionLanguage}.sh" ]; then
       echo -e "$FLUXIONVLine ${CYel}Warning${CClr}, missing language file:"
       echo -e "\t$language_dir/${FluxionLanguage}.sh"
-      return 1
+      languageFileMissing=1
+      break
     fi
-  done
+  done < <(find -type d -name language)
 
-  if [ $? -eq 1 ]; then # If a file is missing, fall back to english.
+  if [ "$languageFileMissing" ]; then # If a file is missing, fall back to english.
     echo -e "\n\n$FLUXIONVLine Falling back to English..."; sleep 5
     FluxionLanguage="en"
   fi
@@ -1754,7 +1759,6 @@ fluxion_get_target() {
   local candidatesClientsCount=()
   local candidatesChannel=()
   local candidatesSecurity=()
-  local candidatesSignal=()
   local candidatesPower=()
   local candidatesQuality=()
   local candidatesESSID=()
