@@ -47,10 +47,13 @@ fluxion_window_init() {
 #   pid_var=""  -> foreground/blocking (waits for command to finish)
 #   pid_var="X" -> background (stores xterm/tmux parent PID in variable X)
 #   In debug mode, windows remain open after command exits.
-# Strip control bytes (C0 range and DEL) from a window title so a crafted SSID
-# cannot inject terminal escape sequences into the window title or name.
+# Strip control bytes from a window title so a crafted SSID cannot inject
+# terminal escape sequences into the window title or name. Removes C0 controls
+# and DEL (single-byte) plus the C1 control range (U+0080-U+009F, UTF-8 0xC2
+# 0x80-0x9F, e.g. U+009B CSI) which some terminals act on; the 0xC2 0x80-0x9F
+# pattern leaves legitimate two-byte UTF-8 (accents, U+00A0+ punctuation) intact.
 fluxion_window_sanitize_title() {
-	printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'
+	printf '%s' "$1" | LC_ALL=C sed 's/\xc2[\x80-\x9f]//g' | LC_ALL=C tr -d '\000-\037\177'
 }
 
 fluxion_window_open() {
